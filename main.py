@@ -22,12 +22,22 @@ Parameters (see BUILD-REPORT.md for the full grid + robustness):
   sell half at z >= 0.0, sell the rest at z >= +1.5, TP +3%, SL -3%,
   each tranche up to 50% of equity, max slippage 100 bps.
 
+v2 change (2026-12-03, optimize round after dev rank fell to #1528):
+  capitulation filter CAP=0.2 — only enter a dip when the bar closes in
+  the bottom 20% of its own high-low range, i.e. buy near the dip low
+  instead of after the price already bounced inside the bar. Fail-open:
+  if a bar's high/low are unavailable the filter passes (v1 behaviour).
+  Dev (local replay): net PnL +$11.24 (+1.12%), 45 trades, max drawdown
+  0.72%, vs v1 +$10.42, 46 trades, 0.81%. See IMPROVE-V2-REPORT.md for
+  everything else that was tried and rejected.
+
 Dev result (local replay, exact match to official grade-local on the
-baselines): net PnL +$10.42 (+1.04%), 46 trades, max drawdown 0.81%,
-fees $6.06. First half of dev +1.21% (22 trades), second half -0.32%
-(14 trades): the edge is real but regime-dependent; the race window is
-a different 24h, so the outcome depends on whether NVDAX dips and
-recovers there. See BUILD-REPORT.md.
+baselines): net PnL +$11.24 (+1.12%), 45 trades, max drawdown 0.72%,
+fees $6.06 (v1: +$10.42, 46 trades, 0.81%). First half of dev +1.20%
+(21 trades), second half -0.23% (14 trades): the edge is real but
+regime-dependent; the race window is a different 24h, so the outcome
+depends on whether NVDAX dips and recovers there. See BUILD-REPORT.md
+and IMPROVE-V2-REPORT.md.
 
 Deterministic: no clock, no network, no randomness, no environment reads.
 History is a plain list per symbol; orders are emitted in the fixed
@@ -51,16 +61,32 @@ TAKE_PROFIT = 0.03    # sell the rest at +3% vs cost
 STOP_LOSS = 0.03      # sell the rest at -3% vs cost
 TRANCHE = 0.50        # each buy spends up to this fraction of equity (capped by max weight)
 MAX_SLIPPAGE_BPS = 100
+CAP = 0.20            # capitulation filter: enter only if the bar closes
+                      # in the bottom CAP fraction of its high-low range
 
 SYMBOLS = ("NVDAX", "QQQX", "SPYX", "TSLAX")
 
 _hist = {s: [] for s in SYMBOLS}  # closes as float USDC (price_scale 7)
+_bar_hl = {s: None for s in SYMBOLS}  # (high, low) of the current bar
+
+
+def _cap_ok(s, closes):
+    """True if the bar closed near its low (buy near the dip low).
+
+    Fail-open: if high/low are unavailable, behave like v1 (pass).
+    """
+    hl = _bar_hl.get(s)
+    if hl is None or hl[0] <= hl[1]:
+        return True
+    return (closes[-1] - hl[1]) / (hl[0] - hl[1]) <= CAP
 
 
 def on_batch(state, batch):
     if state.warming_up:
         return []
     fresh = {b["symbol"] for b in batch["bars"]}
+    for b in batch["bars"]:
+        _bar_hl[b["symbol"]] = (int(b["h"]) / 1e7, int(b["l"]) / 1e7)
     for s in SYMBOLS:
         c = state.close(s)
         if c is not None:
@@ -102,7 +128,7 @@ def on_batch(state, batch):
                                    "max_slippage_bps": MAX_SLIPPAGE_BPS})
                 continue
         # --- entries ---
-        if held is None and z < Z_BUY1 and dip >= DIP1:
+        if held is None and z < Z_BUY1 and dip >= DIP1 and _cap_ok(s, closes):
             size = int(TRANCHE * state.equity)
             room = state.weight_room(s)
             if size > room:
@@ -116,7 +142,7 @@ def on_batch(state, batch):
                                "notional_quote_units": size,
                                "max_slippage_bps": MAX_SLIPPAGE_BPS})
         elif (held is not None and cur_frac < 2 * TRANCHE
-                and z < Z_BUY2 and dip >= DIP2):
+                and z < Z_BUY2 and dip >= DIP2 and _cap_ok(s, closes)):
             size = int(TRANCHE * state.equity)
             room = state.weight_room(s)
             if size > room:
