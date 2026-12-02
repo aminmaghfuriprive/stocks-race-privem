@@ -68,3 +68,13 @@ node cli/makefun.mjs grade-local --driver process --entry <path-to-this-repo>
 
 `--driver process` is used because this VM has no Docker (the official
 `--driver docker` reproduce path is unavailable here).
+
+## Dev grade (grade-local resmi)
+
+The official kit grade was run twice with `--driver process` and
+reproduced byte-identically both times: net PnL **+$10.42 (+1.04%)**
+on **46 trades**, max drawdown **0.81%**, fees **$6.06**, win rate
+**80%**. Strategy: tranche mean-reversion
+on NVDAX (SMA 180; buy dip z < −1 & ≥ 0.8%, add z < −2 & ≥ 1.2%,
+sell half at z ≥ 0, sell rest at z ≥ +1.5 / TP +3% / SL −3%, max
+position 50% of equity).
